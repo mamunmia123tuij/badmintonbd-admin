@@ -157,7 +157,7 @@ function renderUsers() {
       <td><span class="pill ${isBan ? "ban" : "ok"}">${isBan ? "BANNED" : "ACTIVE"}</span></td>
       <td class="actions">
         <button class="btn ${isBan ? "primary" : "danger"}" onclick="toggleBan('${code}', ${isBan})">${isBan ? "Unban" : "Ban"}</button>
-        <button class="btn gold" onclick="giftCoins('${code}')">+Coins</button>
+        <button class="btn gold" onclick="editCoins('${code}')">+/- Coins</button>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -174,12 +174,20 @@ window.toggleBan = async (code, isCurrentlyBanned) => {
   await loadAll();
 };
 
-window.giftCoins = async (code) => {
-  const amtStr = prompt(`Send gift coins to ${code}:`, "100");
-  const coins = parseInt(amtStr, 10);
-  if (!coins || coins <= 0) return;
-  await fbFetch(`/gifts/${code}.json`, "PUT", { coins });
-  alert(`Sent +${coins} coins to ${code}!`);
+window.editCoins = async (code) => {
+  const amtStr = prompt(`Enter coins to GIVE (e.g. 500) or TAKE (e.g. -200) for ${code}:`, "100");
+  if (amtStr === null) return;
+  const delta = parseInt(amtStr, 10);
+  if (!delta || isNaN(delta)) return;
+  const existing = await fbFetch(`/gifts/${code}.json`);
+  const prevDelta = (existing && existing.coins) ? parseInt(existing.coins, 10) : 0;
+  await fbFetch(`/gifts/${code}.json`, "PUT", { coins: prevDelta + delta, ts: Date.now() });
+  const curCoins = allProfiles[code]?.coins || 0;
+  const nextCoins = Math.max(0, curCoins + delta);
+  await fbFetch(`/public_profiles/${code}.json`, "PATCH", { coins: nextCoins });
+  if (allProfiles[code]) allProfiles[code].coins = nextCoins;
+  renderUsers();
+  alert(`${delta > 0 ? "Gave +" + delta : "Took " + delta} coins ${delta > 0 ? "to" : "from"} ${code}!`);
 };
 
 async function saveConfig() {
