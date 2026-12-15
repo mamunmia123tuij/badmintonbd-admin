@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BadmintonBD - Admin Panel</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="login-screen" class="center-wrap">
+    <div class="card login-card">
+      <div class="badge">3D BADMINTON BD</div>
+      <h1>Admin Panel</h1>
+      <p class="dim">Sign in with your Firebase Admin Email & Password</p>
+      <input id="adm-email" type="email" placeholder="Admin Email" />
+      <input id="adm-pass" type="password" placeholder="Password" />
+      <button id="login-btn" class="btn primary">Sign In</button>
+      <p id="login-err" class="err"></p>
+    </div>
+  </div>
+
+  <div id="dashboard" class="hidden">
+    <header class="topbar">
+      <div class="brand">BADMINTON BD <span>ADMIN</span></div>
+      <div class="top-actions">
+        <span id="adm-user" class="dim"></span>
+        <button id="refresh-btn" class="btn ghost">Refresh</button>
+        <button id="logout-btn" class="btn danger">Logout</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="stats-grid">
+        <div class="card stat">
+          <div class="stat-label">Total Users</div>
+          <div id="stat-total" class="stat-val accent">0</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">Daily Active Users (Today)</div>
+          <div id="stat-dau" class="stat-val gold">0</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">Live Matches</div>
+          <div id="stat-live" class="stat-val blue">0</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">Banned Users</div>
+          <div id="stat-banned" class="stat-val red">0</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Last 7 Days Active Users</h2>
+        <div id="dau-chart" class="chart"></div>
+      </section>
+
+      <section class="card">
+        <div class="sec-head">
+          <h2>App Update & Global Notice</h2>
+          <span id="cfg-status" class="dim"></span>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label>Latest Version (current app is 1.1)</label>
+            <input id="cfg-ver" type="text" placeholder="e.g. 1.2" />
+          </div>
+          <div>
+            <label>APK Download URL</label>
+            <input id="cfg-url" type="url" placeholder="https://github.com/.../BadmintonBD.apk" />
+          </div>
+          <div class="full">
+            <label>Update Message</label>
+            <input id="cfg-msg" type="text" placeholder="New update available with smoother controls!" />
+          </div>
+          <div class="full">
+            <label>Global Notice (shown in-game, optional)</label>
+            <input id="cfg-notice" type="text" placeholder="Weekend Tournament starts Friday!" />
+          </div>
+          <div class="row-check">
+            <input id="cfg-force" type="checkbox" />
+            <label for="cfg-force">Force Update (block old version until updated)</label>
+          </div>
+          <div class="right">
+            <button id="save-cfg-btn" class="btn primary">Save & Publish Update</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="sec-head">
+          <h2>Users & Ban / Unban</h2>
+          <input id="user-search" type="text" placeholder="Search Name or UID (BDxxxxxx)..." />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>UID Code</th>
+                <th>Level / Wins</th>
+                <th>Coins</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
