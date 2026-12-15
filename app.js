@@ -26,7 +26,11 @@ async function fbFetch(path, method = "GET", body = null) {
   if (body !== null) opts.body = JSON.stringify(body);
   const res = await fetch(url, opts);
   if (res.status === 401) { logout(); throw new Error("Session expired, sign in again"); }
-  return res.json();
+  const data = await res.json();
+  if (!res.ok || (data && typeof data === "object" && data.error)) {
+    throw new Error(data?.error || `Firebase error (${res.status})`);
+  }
+  return data;
 }
 
 async function login() {
