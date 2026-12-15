@@ -3,6 +3,7 @@ const FIREBASE_DB_URL = "https://badmintonbd-default-rtdb.asia-southeast1.fireba
 
 let idToken = localStorage.getItem("bd_adm_token") || "";
 let admEmail = localStorage.getItem("bd_adm_email") || "";
+let admUid = localStorage.getItem("bd_adm_uid") || "";
 let allProfiles = {};
 let allBanned = {};
 
@@ -32,8 +33,17 @@ async function login() {
     if (!res.ok) throw new Error(data.error?.message || "Login failed");
     idToken = data.idToken;
     admEmail = data.email;
+    admUid = data.localId || "";
+    const admRes = await fetch(`${FIREBASE_DB_URL}/admins/${encodeURIComponent(admUid)}.json?auth=${encodeURIComponent(idToken)}`);
+    const admVal = await admRes.json();
+    if (!admRes.ok || !admVal) {
+      idToken = "";
+      admUid = "";
+      throw new Error("Access Denied: Your UID is not listed in /admins in Firebase Database.");
+    }
     localStorage.setItem("bd_adm_token", idToken);
     localStorage.setItem("bd_adm_email", admEmail);
+    localStorage.setItem("bd_adm_uid", admUid);
     showDashboard();
   } catch (e) {
     $("login-err").textContent = e.message;
@@ -42,7 +52,9 @@ async function login() {
 
 function logout() {
   idToken = "";
+  admUid = "";
   localStorage.removeItem("bd_adm_token");
+  localStorage.removeItem("bd_adm_uid");
   $("dashboard").classList.add("hidden");
   $("login-screen").classList.remove("hidden");
 }
@@ -181,4 +193,16 @@ $("refresh-btn").onclick = loadAll;
 $("save-cfg-btn").onclick = saveConfig;
 $("user-search").oninput = renderUsers;
 
-if (idToken) showDashboard();
+async function verifyAndShow() {
+  if (!idToken || !admUid) { logout(); return; }
+  try {
+    const r = await fetch(`${FIREBASE_DB_URL}/admins/${encodeURIComponent(admUid)}.json?auth=${encodeURIComponent(idToken)}`);
+    const v = await r.json();
+    if (!r.ok || !v) { logout(); return; }
+    showDashboard();
+  } catch {
+    logout();
+  }
+}
+
+if (idToken) verifyAndShow();
