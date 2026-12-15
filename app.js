@@ -1,9 +1,19 @@
-const FIREBASE_API_KEY = "AIzaSyCQ7gT6-qu-eSn8NM82ja4tahiz86RUeWg";
-const FIREBASE_DB_URL = "https://badmintonbd-default-rtdb.asia-southeast1.firebasedatabase.app";
+const firebaseConfig = {
+  apiKey: "AIzaSyCQ7gT6-qu-eSn8NM82ja4tahiz86RUeWg",
+  authDomain: "badmintonbd.firebaseapp.com",
+  databaseURL: "https://badmintonbd-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "badmintonbd",
+  storageBucket: "badmintonbd.firebasestorage.app",
+  messagingSenderId: "1089433382227",
+  appId: "1:1089433382227:web:82a33bb6898f18f7db45a6"
+};
+firebase.initializeApp(firebaseConfig);
 
-let idToken = localStorage.getItem("bd_adm_token") || "";
-let admEmail = localStorage.getItem("bd_adm_email") || "";
-let admUid = localStorage.getItem("bd_adm_uid") || "";
+const FIREBASE_DB_URL = firebaseConfig.databaseURL;
+
+let idToken = "";
+let admEmail = "";
+let admUid = "";
 let allProfiles = {};
 let allBanned = {};
 
@@ -20,41 +30,43 @@ async function fbFetch(path, method = "GET", body = null) {
 }
 
 async function login() {
-  const email = $("adm-email").value.trim();
-  const password = $("adm-pass").value;
   $("login-err").textContent = "";
   try {
-    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password, returnSecureToken: true })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || "Login failed");
-    idToken = data.idToken;
-    admEmail = data.email;
-    admUid = data.localId || "";
-    const admRes = await fetch(`${FIREBASE_DB_URL}/admins/${encodeURIComponent(admUid)}.json?auth=${encodeURIComponent(idToken)}`);
-    const admVal = await admRes.json();
-    if (!admRes.ok || !admVal) {
-      idToken = "";
-      admUid = "";
-      throw new Error("Access Denied: Your UID is not listed in /admins in Firebase Database.");
-    }
-    localStorage.setItem("bd_adm_token", idToken);
-    localStorage.setItem("bd_adm_email", admEmail);
-    localStorage.setItem("bd_adm_uid", admUid);
-    showDashboard();
+    const provider = new firebase.auth.GoogleAuthProvider();
+    const cred = await firebase.auth().signInWithPopup(provider);
+    await handleAuthUser(cred.user);
   } catch (e) {
-    $("login-err").textContent = e.message;
+    $("login-err").textContent = e.message || "Google Sign-In failed";
   }
 }
 
-function logout() {
+async function handleAuthUser(user) {
+  if (!user) {
+    $("dashboard").classList.add("hidden");
+    $("login-screen").classList.remove("hidden");
+    return;
+  }
+  idToken = await user.getIdToken();
+  admEmail = user.email || "Admin";
+  admUid = user.uid;
+  const admRes = await fetch(`${FIREBASE_DB_URL}/admins/${encodeURIComponent(admUid)}.json?auth=${encodeURIComponent(idToken)}`);
+  const admVal = await admRes.json();
+  if (!admRes.ok || !admVal) {
+    await firebase.auth().signOut();
+    idToken = "";
+    admUid = "";
+    $("login-err").textContent = `Access Denied! Add UID (${user.uid}) to /admins in Firebase Database.`;
+    $("dashboard").classList.add("hidden");
+    $("login-screen").classList.remove("hidden");
+    return;
+  }
+  showDashboard();
+}
+
+async function logout() {
+  await firebase.auth().signOut();
   idToken = "";
   admUid = "";
-  localStorage.removeItem("bd_adm_token");
-  localStorage.removeItem("bd_adm_uid");
   $("dashboard").classList.add("hidden");
   $("login-screen").classList.remove("hidden");
 }
@@ -193,16 +205,6 @@ $("refresh-btn").onclick = loadAll;
 $("save-cfg-btn").onclick = saveConfig;
 $("user-search").oninput = renderUsers;
 
-async function verifyAndShow() {
-  if (!idToken || !admUid) { logout(); return; }
-  try {
-    const r = await fetch(`${FIREBASE_DB_URL}/admins/${encodeURIComponent(admUid)}.json?auth=${encodeURIComponent(idToken)}`);
-    const v = await r.json();
-    if (!r.ok || !v) { logout(); return; }
-    showDashboard();
-  } catch {
-    logout();
-  }
-}
-
-if (idToken) verifyAndShow();
+firebase.auth().onAuthStateChanged((user) => {
+  if (user) handleAuthUser(user);
+});
