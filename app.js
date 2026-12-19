@@ -258,9 +258,25 @@ async function refreshTotalDownloads() {
     const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/releases?per_page=100`);
     if (!res.ok) throw new Error("releases fetch failed");
     const releases = await res.json();
-    let total = 0;
-    for (const r of releases) for (const a of (r.assets || [])) total += a.download_count || 0;
+    let total = 0, latest = null;
+    for (const r of releases) for (const a of (r.assets || [])) {
+      total += a.download_count || 0;
+      if (/\.apk$/i.test(a.name) && !latest) latest = { r, a };
+    }
     $("apk-total-downloads").textContent = total.toLocaleString("en-US");
+    // Drag-drop system: GitHub Release-এ APK তুললেই panel নিজে ধরে publish করে।
+    if (latest) {
+      const ver = (latest.r.tag_name || "").replace(/^v/i, "");
+      const url = latest.a.browser_download_url;
+      const st = $("apk-upload-status");
+      if (st) st.textContent = `✅ GitHub থেকে APK পাওয়া গেছে: ${latest.a.name} (${fmtMB(latest.a.size)}) — Version ${ver}`;
+      if ($("cfg-url").value.trim() !== url || $("cfg-ver").value.trim() !== ver) {
+        $("cfg-url").value = url;
+        if (ver) $("cfg-ver").value = ver;
+        await saveConfig();
+        if (st) st.textContent += " — link নিজে থেকে publish হয়ে গেছে।";
+      }
+    }
   } catch (e) {
     $("apk-total-downloads").textContent = "—";
   }
