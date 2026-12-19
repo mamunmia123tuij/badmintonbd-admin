@@ -209,6 +209,8 @@ async function saveConfig() {
 const GH_OWNER = "bangla-badmintonbd";
 const GH_REPO = "3d-badminton-bd";
 const GH_TOKEN_KEY = "bbd_github_token";
+// uploads.github.com browser CORS দেয় না; Worker proxy থাকলে তার URL এখানে বসাও (worker-upload-proxy.js দেখো)।
+const GH_UPLOAD_PROXY = ""; // যেমন "https://badmintonbd-admin.badmintonbd.workers.dev/gh-upload"
 
 function ghHeaders(token) {
   return {
@@ -222,13 +224,18 @@ function fmtMB(bytes) {
   return (bytes / 1048576).toFixed(1) + " MB";
 }
 
-async function ghApi(token, path, opts = {}) {
-  const res = await fetch(`https://api.github.com${path}`, {
-    ...opts,
-    headers: { ...ghHeaders(token), "Content-Type": "application/json", ...(opts.headers || {}) },
-  });
+async function ghApi(token, path, opts = {}, step = "GitHub API") {
+  let res;
+  try {
+    res = await fetch(`https://api.github.com${path}`, {
+      ...opts,
+      headers: { ...ghHeaders(token), "Content-Type": "application/json", ...(opts.headers || {}) },
+    });
+  } catch (e) {
+    throw new Error(`${step}: browser থেকে GitHub-এ পৌঁছানো যায়নি (${e.message})`);
+  }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || `GitHub error (${res.status})`);
+  if (!res.ok) throw new Error(`${step}: HTTP ${res.status} — ${data.message || "GitHub error"}${res.status===401?" (Token ভুল/মেয়াদ শেষ)":res.status===403?" (Token permission: Contents Read and write দরকার)":""}`);
   return data;
 }
 
@@ -248,9 +255,9 @@ async function refreshTotalDownloads() {
 async function getOrCreateRelease(token, version) {
   const tag = "v" + version;
   try {
-    return await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/tags/${encodeURIComponent(tag)}`);
+    return await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/tags/${encodeURIComponent(tag)}`, {}, "Release খোঁজা");
   } catch (e) {
-    if (!/Not Found/i.test(e.message)) throw e;
+    if (!/HTTP 404|Not Found/i.test(e.message)) throw e;
   }
   return ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases`, {
     method: "POST",
@@ -261,18 +268,20 @@ async function getOrCreateRelease(token, version) {
       draft: false,
       prerelease: false,
     }),
-  });
+  }, "Release তৈরি");
 }
 
 function uploadAssetWithProgress(token, release, file, onProgress) {
   return new Promise((resolve, reject) => {
     // একই নামের পুরনো asset থাকলে GitHub 422 দেয়; নামে version যোগ করে এড়ানো হয়।
     const name = encodeURIComponent(file.name);
-    const url = `https://uploads.github.com/repos/${GH_OWNER}/${GH_REPO}/releases/${release.id}/assets?name=${name}`;
+    const direct = `https://uploads.github.com/repos/${GH_OWNER}/${GH_REPO}/releases/${release.id}/assets?name=${name}`;
+    const url = GH_UPLOAD_PROXY ? `${GH_UPLOAD_PROXY}?release_id=${release.id}&name=${name}` : direct;
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.setRequestHeader("Accept", "application/vnd.github+json");
+    xhr.setRequestHeader("X-GitHub-Api-Version", "2022-11-28");
     xhr.setRequestHeader("Content-Type", "application/vnd.android.package-archive");
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100));
@@ -281,9 +290,9 @@ function uploadAssetWithProgress(token, release, file, onProgress) {
       let data = {};
       try { data = JSON.parse(xhr.responseText); } catch (e) { /* ignore */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(data.message || `Upload failed (${xhr.status})`));
+      else reject(new Error(`APK upload: HTTP ${xhr.status} — ${data.message || xhr.responseText.slice(0,200) || "Upload failed"}`));
     };
-    xhr.onerror = () => reject(new Error("Network error — internet check করে আবার চেষ্টা করো"));
+    xhr.onerror = () => reject(new Error(GH_UPLOAD_PROXY ? "APK upload: proxy-তে পৌঁছানো যায়নি — Worker proxy চালু আছে কিনা দেখো" : "APK upload: browser block করেছে — uploads.github.com CORS দেয় না, তাই static panel থেকে সরাসরি upload হবে না। Worker proxy (worker-upload-proxy.js) deploy করে GH_UPLOAD_PROXY বসাতে হবে, অথবা GitHub Release page থেকে APK drag করে তুলতে হবে।"));
     xhr.send(file);
   });
 }
@@ -313,7 +322,7 @@ async function uploadApk() {
     const existing = (release.assets || []).find((a) => a.name === file.name);
     if (existing) {
       status.textContent = "একই নামের APK এই release-এ আগেই আছে, পুরনোটা মুছে আবার upload হচ্ছে…";
-      await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/assets/${existing.id}`, { method: "DELETE" });
+      await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/assets/${existing.id}`, { method: "DELETE" }, "পুরনো APK মোছা");
     }
     status.textContent = `Upload হচ্ছে: ${file.name} (${fmtMB(file.size)})…`;
     const asset = await uploadAssetWithProgress(token, release, file, setProgress);
