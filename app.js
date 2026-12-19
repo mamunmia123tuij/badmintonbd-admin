@@ -371,17 +371,26 @@ async function uploadToR2(token, version, file, onProgress, status) {
   }
 }
 
-// Fallback (R2 চালু না হলে): 10 MB chunk KV-তে, শেষে FixedLengthStream
-// দিয়ে stream করে GitHub Release asset। finalize ব্যর্থ হলে ১ বার retry।
+// Fallback (R2 চালু না হলে): 5 MB chunk KV-তে, শেষে Worker backpressure
+// সহ stream করে GitHub Release asset। chunk/finalize ব্যর্থ হলে retry।
 async function uploadAssetWithProgress(token, release, file, onProgress, status) {
-  const CHUNK = 10 * 1048576;
+  const CHUNK = 5 * 1048576;
   const chunks = Math.ceil(file.size / CHUNK);
   const uploadId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
   for (let i = 0; i < chunks; i++) {
     const part = file.slice(i * CHUNK, Math.min(file.size, (i + 1) * CHUNK));
-    await proxyPost(token, `/chunk?upload_id=${uploadId}&index=${i}`,
-      { headers: { "Content-Type": "application/octet-stream" }, body: part },
-      `APK upload chunk ${i + 1}/${chunks}`);
+    let done = false;
+    for (let attempt = 1; attempt <= 3 && !done; attempt++) {
+      try {
+        await proxyPost(token, `/chunk?upload_id=${uploadId}&index=${i}`,
+          { headers: { "Content-Type": "application/octet-stream" }, body: part },
+          `APK upload chunk ${i + 1}/${chunks}`);
+        done = true;
+      } catch (e) {
+        if (attempt === 3 || e.status === 401 || e.status === 403) throw e;
+        status.textContent = `Chunk ${i + 1}/${chunks} আবার চেষ্টা হচ্ছে (${attempt}/3)…`;
+      }
+    }
     onProgress(Math.round(((i + 1) / chunks) * 90));
   }
   status.textContent = "শেষ ধাপ: GitHub Release-এ APK তোলা হচ্ছে, একটু অপেক্ষা করো…";
