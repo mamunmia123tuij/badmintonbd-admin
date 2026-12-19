@@ -210,7 +210,7 @@ const GH_OWNER = "bangla-badmintonbd";
 const GH_REPO = "3d-badminton-bd";
 const GH_TOKEN_KEY = "bbd_github_token";
 // uploads.github.com browser CORS দেয় না; Worker proxy থাকলে তার URL এখানে বসাও (worker-upload-proxy.js দেখো)।
-const GH_UPLOAD_PROXY = ""; // যেমন "https://badmintonbd-admin.badmintonbd.workers.dev/gh-upload"
+const GH_UPLOAD_PROXY = "https://badminton-upload-proxy.mamungamingbdteam.workers.dev";
 
 function ghHeaders(token) {
   return {
@@ -271,30 +271,32 @@ async function getOrCreateRelease(token, version) {
   }, "Release তৈরি");
 }
 
-function uploadAssetWithProgress(token, release, file, onProgress) {
-  return new Promise((resolve, reject) => {
-    // একই নামের পুরনো asset থাকলে GitHub 422 দেয়; নামে version যোগ করে এড়ানো হয়।
-    const name = encodeURIComponent(file.name);
-    const direct = `https://uploads.github.com/repos/${GH_OWNER}/${GH_REPO}/releases/${release.id}/assets?name=${name}`;
-    const url = GH_UPLOAD_PROXY ? `${GH_UPLOAD_PROXY}?release_id=${release.id}&name=${name}` : direct;
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
-    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-    xhr.setRequestHeader("Accept", "application/vnd.github+json");
-    xhr.setRequestHeader("X-GitHub-Api-Version", "2022-11-28");
-    xhr.setRequestHeader("Content-Type", "application/vnd.android.package-archive");
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100));
-    };
-    xhr.onload = () => {
-      let data = {};
-      try { data = JSON.parse(xhr.responseText); } catch (e) { /* ignore */ }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(`APK upload: HTTP ${xhr.status} — ${data.message || xhr.responseText.slice(0,200) || "Upload failed"}`));
-    };
-    xhr.onerror = () => reject(new Error(GH_UPLOAD_PROXY ? "APK upload: proxy-তে পৌঁছানো যায়নি — Worker proxy চালু আছে কিনা দেখো" : "APK upload: browser block করেছে — uploads.github.com CORS দেয় না, তাই static panel থেকে সরাসরি upload হবে না। Worker proxy (worker-upload-proxy.js) deploy করে GH_UPLOAD_PROXY বসাতে হবে, অথবা GitHub Release page থেকে APK drag করে তুলতে হবে।"));
-    xhr.send(file);
-  });
+// Cloudflare free-তে এক request-এ 100 MB-র বেশি যায় না, তাই 20 MB chunk করে proxy-তে পাঠানো হয়।
+async function uploadAssetWithProgress(token, release, file, onProgress) {
+  const CHUNK = 20 * 1048576;
+  const chunks = Math.ceil(file.size / CHUNK);
+  const uploadId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
+  for (let i = 0; i < chunks; i++) {
+    const part = file.slice(i * CHUNK, Math.min(file.size, (i + 1) * CHUNK));
+    const res = await fetch(`${GH_UPLOAD_PROXY}/chunk?upload_id=${uploadId}&index=${i}`, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+      body: part,
+    }).catch((e) => { throw new Error(`APK upload chunk ${i + 1}/${chunks}: proxy-তে পৌঁছানো যায়নি (${e.message})`); });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(`APK upload chunk ${i + 1}/${chunks}: HTTP ${res.status} — ${d.message || "proxy error"}`);
+    }
+    onProgress(Math.round(((i + 1) / chunks) * 90));
+  }
+  const fin = await fetch(
+    `${GH_UPLOAD_PROXY}/finalize?upload_id=${uploadId}&release_id=${release.id}&name=${encodeURIComponent(file.name)}&chunks=${chunks}&size=${file.size}`,
+    { method: "POST", headers: { "Authorization": `Bearer ${token}` } }
+  ).catch((e) => { throw new Error(`APK upload শেষ ধাপ: proxy-তে পৌঁছানো যায়নি (${e.message})`); });
+  const data = await fin.json().catch(() => ({}));
+  if (!fin.ok) throw new Error(`APK upload: HTTP ${fin.status} — ${data.message || "GitHub upload failed"}${fin.status===401?" (Token ভুল/মেয়াদ শেষ)":fin.status===403?" (Token permission: Contents Read and write দরকার)":""}`);
+  onProgress(100);
+  return data;
 }
 
 async function uploadApk() {
