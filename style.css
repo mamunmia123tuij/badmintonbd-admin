@@ -62,4 +62,11 @@ th { color: var(--dim); font-weight: 600; }
 .pill.ok { background: rgba(82,255,72,0.16); color: var(--accent); }
 .pill.ban { background: rgba(255,82,71,0.18); color: var(--red); }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.apk-upload { border: 1px dashed var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.apk-upload input[type="file"] { color: var(--text); }
+.apk-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.progress-wrap { position: relative; height: 22px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
+.progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #23b833, var(--accent)); transition: width 0.2s; }
+.progress-wrap span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 0.8rem; font-weight: 700; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
 @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }

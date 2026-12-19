@@ -74,6 +74,21 @@
             <label>Global Notice (shown in-game, optional)</label>
             <input id="cfg-notice" type="text" placeholder="Weekend Tournament starts Friday!" />
           </div>
+          <div class="full apk-upload">
+            <label>APK সরাসরি Upload (GitHub Releases) — মোট Download: <strong id="apk-total-downloads">—</strong></label>
+            <input id="apk-file" type="file" accept=".apk,application/vnd.android.package-archive" />
+            <div id="apk-file-info" class="dim">APK ফাইল বাছাই করো (প্রায় 200 MB হলেও চলবে)</div>
+            <label>GitHub Token (শুধু এই browser-এ save থাকে, code-এ নয়)</label>
+            <input id="gh-token" type="password" placeholder="github_pat_... / ghp_..." autocomplete="off" />
+            <div class="apk-row">
+              <button id="apk-upload-btn" class="btn gold" type="button">APK Upload করো</button>
+              <span id="apk-upload-status" class="dim"></span>
+            </div>
+            <div id="apk-progress-wrap" class="progress-wrap hidden">
+              <div id="apk-progress-bar" class="progress-bar"></div>
+              <span id="apk-progress-text">0%</span>
+            </div>
+          </div>
           <div class="row-check">
             <input id="cfg-force" type="checkbox" />
             <label for="cfg-force">Force Update (block old version until updated)</label>

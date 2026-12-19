@@ -204,11 +204,154 @@ async function saveConfig() {
   setTimeout(() => ($("cfg-status").textContent = ""), 2500);
 }
 
+// ---------- APK direct upload -> GitHub Releases ----------
+// Token শুধু admin-এর নিজের browser localStorage-এ থাকে, code/repo-তে কখনো নয়।
+const GH_OWNER = "bangla-badmintonbd";
+const GH_REPO = "3d-badminton-bd";
+const GH_TOKEN_KEY = "bbd_github_token";
+
+function ghHeaders(token) {
+  return {
+    "Authorization": `Bearer ${token}`,
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+}
+
+function fmtMB(bytes) {
+  return (bytes / 1048576).toFixed(1) + " MB";
+}
+
+async function ghApi(token, path, opts = {}) {
+  const res = await fetch(`https://api.github.com${path}`, {
+    ...opts,
+    headers: { ...ghHeaders(token), "Content-Type": "application/json", ...(opts.headers || {}) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || `GitHub error (${res.status})`);
+  return data;
+}
+
+async function refreshTotalDownloads() {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/releases?per_page=100`);
+    if (!res.ok) throw new Error("releases fetch failed");
+    const releases = await res.json();
+    let total = 0;
+    for (const r of releases) for (const a of (r.assets || [])) total += a.download_count || 0;
+    $("apk-total-downloads").textContent = total.toLocaleString("en-US");
+  } catch (e) {
+    $("apk-total-downloads").textContent = "—";
+  }
+}
+
+async function getOrCreateRelease(token, version) {
+  const tag = "v" + version;
+  try {
+    return await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/tags/${encodeURIComponent(tag)}`);
+  } catch (e) {
+    if (!/Not Found/i.test(e.message)) throw e;
+  }
+  return ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases`, {
+    method: "POST",
+    body: JSON.stringify({
+      tag_name: tag,
+      name: `3D Badminton BD ${tag}`,
+      body: `3D Badminton BD Android APK ${tag} — website থেকে download করো।`,
+      draft: false,
+      prerelease: false,
+    }),
+  });
+}
+
+function uploadAssetWithProgress(token, release, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    // একই নামের পুরনো asset থাকলে GitHub 422 দেয়; নামে version যোগ করে এড়ানো হয়।
+    const name = encodeURIComponent(file.name);
+    const url = `https://uploads.github.com/repos/${GH_OWNER}/${GH_REPO}/releases/${release.id}/assets?name=${name}`;
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("Accept", "application/vnd.github+json");
+    xhr.setRequestHeader("Content-Type", "application/vnd.android.package-archive");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100));
+    };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (e) { /* ignore */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.message || `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error("Network error — internet check করে আবার চেষ্টা করো"));
+    xhr.send(file);
+  });
+}
+
+async function uploadApk() {
+  const file = $("apk-file").files[0];
+  const version = $("cfg-ver").value.trim().replace(/^v/i, "");
+  const token = $("gh-token").value.trim();
+  const status = $("apk-upload-status");
+  if (!file) { status.textContent = "আগে APK ফাইল বাছাই করো"; return; }
+  if (!/\.apk$/i.test(file.name)) { status.textContent = "শুধু .apk ফাইল upload করা যাবে"; return; }
+  if (!version) { status.textContent = "Latest Version ঘরে version লেখো (যেমন 1.2)"; return; }
+  if (!token) { status.textContent = "GitHub Token দাও (শুধু এই browser-এ save থাকবে)"; return; }
+  localStorage.setItem(GH_TOKEN_KEY, token);
+
+  const btn = $("apk-upload-btn");
+  btn.disabled = true;
+  $("apk-progress-wrap").classList.remove("hidden");
+  const setProgress = (pct) => {
+    $("apk-progress-bar").style.width = pct + "%";
+    $("apk-progress-text").textContent = pct + "%";
+  };
+  setProgress(0);
+  try {
+    status.textContent = `Release v${version} তৈরি/খোঁজা হচ্ছে…`;
+    const release = await getOrCreateRelease(token, version);
+    const existing = (release.assets || []).find((a) => a.name === file.name);
+    if (existing) {
+      status.textContent = "একই নামের APK এই release-এ আগেই আছে, পুরনোটা মুছে আবার upload হচ্ছে…";
+      await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/assets/${existing.id}`, { method: "DELETE" });
+    }
+    status.textContent = `Upload হচ্ছে: ${file.name} (${fmtMB(file.size)})…`;
+    const asset = await uploadAssetWithProgress(token, release, file, setProgress);
+    setProgress(100);
+    if (asset.browser_download_url) $("cfg-url").value = asset.browser_download_url;
+    status.textContent = "Upload হয়ে গেছে! এখন Save & Publish Update চাপো।";
+    await refreshTotalDownloads();
+  } catch (e) {
+    status.textContent = "ভুল: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function initApkUpload() {
+  const saved = localStorage.getItem(GH_TOKEN_KEY);
+  if (saved) $("gh-token").value = saved;
+  $("gh-token").addEventListener("change", () => {
+    const v = $("gh-token").value.trim();
+    if (v) localStorage.setItem(GH_TOKEN_KEY, v);
+    else localStorage.removeItem(GH_TOKEN_KEY);
+  });
+  $("apk-file").addEventListener("change", () => {
+    const f = $("apk-file").files[0];
+    $("apk-file-info").textContent = f
+      ? `${f.name} — ${fmtMB(f.size)}`
+      : "APK ফাইল বাছাই করো (প্রায় 200 MB হলেও চলবে)";
+  });
+  $("apk-upload-btn").onclick = uploadApk;
+  refreshTotalDownloads();
+}
+
 function showDashboard() {
   $("login-screen").classList.add("hidden");
   $("dashboard").classList.remove("hidden");
   $("adm-user").textContent = admEmail;
   loadAll();
+  refreshTotalDownloads();
 }
 
 $("login-btn").onclick = login;
@@ -216,6 +359,7 @@ $("logout-btn").onclick = logout;
 $("refresh-btn").onclick = loadAll;
 $("save-cfg-btn").onclick = saveConfig;
 $("user-search").oninput = renderUsers;
+initApkUpload();
 
 firebase.auth().onAuthStateChanged((user) => {
   if (user) handleAuthUser(user);
