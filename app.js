@@ -204,14 +204,11 @@ async function saveConfig() {
   setTimeout(() => ($("cfg-status").textContent = ""), 2500);
 }
 
-// ---------- APK direct upload -> R2 (fallback: GitHub Releases) ----------
+// ---------- APK direct upload -> GitHub Actions (Worker/R2 ছাড়া) ----------
 // Token শুধু admin-এর নিজের browser localStorage-এ থাকে, code/repo-তে কখনো নয়।
 const GH_OWNER = "bangla-badmintonbd";
 const GH_REPO = "3d-badminton-bd";
 const GH_TOKEN_KEY = "bbd_github_token";
-// Worker proxy token যাচাই করে (repo-তে push permission), R2 multipart-এ part পাঠায়;
-// R2 চালু না থাকলে GitHub Release fallback (worker-upload-proxy.js দেখো)।
-const GH_UPLOAD_PROXY = "https://badminton-upload-proxy.mamungamingbdteam.workers.dev";
 
 function ghHeaders(token) {
   return {
@@ -241,19 +238,7 @@ async function ghApi(token, path, opts = {}, step = "GitHub API") {
 }
 
 async function refreshTotalDownloads() {
-  // মূল হিসাব R2 proxy-র /stats থেকে; R2 চালু হওয়ার আগে (বা count 0 হলে)
-  // পুরনো GitHub Release download_count দেখাও।
-  try {
-    const sres = await fetch(`${GH_UPLOAD_PROXY}/stats`);
-    if (sres.ok) {
-      const s = await sres.json();
-      if (s && (s.r2 || (s.downloads || 0) > 0)) {
-        $("apk-total-downloads").textContent = (s.downloads || 0).toLocaleString("en-US");
-        return;
-      }
-    }
-    throw new Error("stats empty");
-  } catch (e) { /* GitHub fallback নিচে */ }
+  // GitHub Releases-এর সব APK-র download_count যোগ করে দেখায়।
   try {
     const res = await fetch(`https://api.github.com/repos/${GH_OWNER}/${GH_REPO}/releases?per_page=100`);
     if (!res.ok) throw new Error("releases fetch failed");
@@ -282,133 +267,99 @@ async function refreshTotalDownloads() {
   }
 }
 
-async function getOrCreateRelease(token, version) {
-  const tag = "v" + version;
-  try {
-    return await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/tags/${encodeURIComponent(tag)}`, {}, "Release খোঁজা");
-  } catch (e) {
-    if (!/HTTP 404|Not Found/i.test(e.message)) throw e;
+const WORKFLOW_FILE = "publish-apk.yml";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1]);
+    r.onerror = () => reject(new Error("ফাইল পড়া যায়নি"));
+    r.readAsDataURL(blob);
+  });
+}
+
+// ২০MB করে টুকরো -> GitHub Blob API -> অস্থায়ী branch -> Actions workflow জোড়া লাগিয়ে Release বানায়
+async function uploadViaActions(token, version, file, onProgress, status) {
+  const repo = `/repos/${GH_OWNER}/${GH_REPO}`;
+  const safeName = file.name.replace(/[^0-9A-Za-z._-]+/g, "-");
+  const branch = `apk-upload-${Date.now()}`;
+
+  status.textContent = "Repo-র তথ্য নেওয়া হচ্ছে…";
+  const info = await ghApi(token, repo, {}, "Repo তথ্য");
+  const base = info.default_branch;
+  const ref = await ghApi(token, `${repo}/git/ref/heads/${base}`, {}, "Base branch");
+  const baseSha = ref.object.sha;
+  const baseCommit = await ghApi(token, `${repo}/git/commits/${baseSha}`, {}, "Base commit");
+
+  const PART = 20 * 1048576;
+  const count = Math.ceil(file.size / PART);
+  const tree = [];
+  for (let i = 0; i < count; i++) {
+    const content = await blobToBase64(file.slice(i * PART, Math.min(file.size, (i + 1) * PART)));
+    let blob = null;
+    for (let attempt = 1; attempt <= 3 && !blob; attempt++) {
+      try {
+        blob = await ghApi(token, `${repo}/git/blobs`, {
+          method: "POST",
+          body: JSON.stringify({ content, encoding: "base64" }),
+        }, `Part ${i + 1}/${count}`);
+      } catch (e) {
+        if (attempt === 3 || /HTTP (401|403)/.test(e.message)) throw e;
+        status.textContent = `Part ${i + 1}/${count} আবার চেষ্টা হচ্ছে (${attempt}/3)…`;
+      }
+    }
+    tree.push({ path: `parts/part-${String(i).padStart(4, "0")}`, mode: "100644", type: "blob", sha: blob.sha });
+    onProgress(Math.round(((i + 1) / count) * 80));
+    status.textContent = `Upload হচ্ছে: ${i + 1}/${count} টুকরো…`;
   }
-  return ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases`, {
+
+  status.textContent = "অস্থায়ী branch বানানো হচ্ছে…";
+  const newTree = await ghApi(token, `${repo}/git/trees`, {
+    method: "POST",
+    body: JSON.stringify({ base_tree: baseCommit.tree.sha, tree }),
+  }, "Tree তৈরি");
+  const commit = await ghApi(token, `${repo}/git/commits`, {
+    method: "POST",
+    body: JSON.stringify({ message: `APK parts v${version}`, tree: newTree.sha, parents: [baseSha] }),
+  }, "Commit তৈরি");
+  await ghApi(token, `${repo}/git/refs`, {
+    method: "POST",
+    body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commit.sha }),
+  }, "Branch তৈরি");
+
+  status.textContent = "GitHub Actions চালু হচ্ছে…";
+  const t0 = Date.now();
+  await ghApi(token, `${repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
     method: "POST",
     body: JSON.stringify({
-      tag_name: tag,
-      name: `3D Badminton BD ${tag}`,
-      body: `3D Badminton BD Android APK ${tag} — website থেকে download করো।`,
-      draft: false,
-      prerelease: false,
+      ref: base,
+      inputs: { version, branch, filename: safeName, size: String(file.size) },
     }),
-  }, "Release তৈরি");
-}
+  }, "Workflow চালু (Actions permission আর workflow ফাইল লাগে)");
 
-async function proxyPost(token, path, opts = {}, step = "Upload") {
-  let res;
-  try {
-    res = await fetch(`${GH_UPLOAD_PROXY}${path}`, {
-      method: "POST",
-      ...opts,
-      headers: { "Authorization": `Bearer ${token}`, ...(opts.headers || {}) },
-    });
-  } catch (e) {
-    throw new Error(`${step}: proxy-তে পৌঁছানো যায়নি (${e.message})`);
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(`${step}: HTTP ${res.status} — ${data.message || "proxy error"}${res.status===401?" (Token ভুল/মেয়াদ শেষ)":res.status===403?" (Token permission: Contents Read and write দরকার)":""}`);
-    err.code = data.code || "";
-    err.status = res.status;
-    throw err;
-  }
-  return data;
-}
-
-// মূল পথ: R2 multipart — 20 MB করে part সরাসরি R2 bucket-এ যায়,
-// Worker মেমরিতে পুরো APK জমে না, তাই শেষ ধাপে ভাঙে না।
-// R2 চালু না থাকলে { r2Off: true } ফেরত দেয়, তখন GitHub fallback চলবে।
-async function uploadToR2(token, version, file, onProgress, status) {
-  const safeName = file.name.replace(/[^0-9A-Za-z._-]+/g, "-");
-  const key = `apk/v${version}/${safeName}`;
-  let created;
-  try {
-    created = await proxyPost(token, `/multipart/create?key=${encodeURIComponent(key)}`, {}, "R2 upload শুরু");
-  } catch (e) {
-    if (e.code === "R2_NOT_ENABLED" || e.status === 503) return { r2Off: true };
-    throw e;
-  }
-  const uploadId = created.upload_id;
-  const PART = 20 * 1048576;
-  const partCount = Math.ceil(file.size / PART);
-  const parts = [];
-  try {
-    for (let i = 0; i < partCount; i++) {
-      const blob = file.slice(i * PART, Math.min(file.size, (i + 1) * PART));
-      let done = null;
-      for (let attempt = 1; attempt <= 3 && !done; attempt++) {
-        try {
-          done = await proxyPost(token,
-            `/multipart/part?key=${encodeURIComponent(key)}&upload_id=${encodeURIComponent(uploadId)}&part_number=${i + 1}`,
-            { headers: { "Content-Type": "application/octet-stream" }, body: blob },
-            `APK part ${i + 1}/${partCount}`);
-        } catch (e) {
-          if (attempt === 3 || e.status === 401 || e.status === 403) throw e;
-          status.textContent = `Part ${i + 1}/${partCount} আবার চেষ্টা হচ্ছে (${attempt}/3)…`;
-        }
+  let pct = 80;
+  for (let n = 0; n < 150; n++) {
+    await sleep(6000);
+    const runs = await ghApi(token,
+      `${repo}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=10`, {}, "Workflow অবস্থা");
+    const run = (runs.workflow_runs || []).find((r) => Date.parse(r.created_at) >= t0 - 20000);
+    if (run && run.status === "completed") {
+      if (run.conclusion !== "success") {
+        throw new Error(`Workflow ব্যর্থ (${run.conclusion}) — দেখো: ${run.html_url}`);
       }
-      parts.push({ part_number: done.part_number, etag: done.etag });
-      onProgress(Math.round(((i + 1) / partCount) * 95));
+      break;
     }
-    status.textContent = "শেষ ধাপ: R2-তে ফাইল জোড়া দেওয়া হচ্ছে…";
-    const done = await proxyPost(token,
-      `/multipart/complete?key=${encodeURIComponent(key)}&upload_id=${encodeURIComponent(uploadId)}`,
-      { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ parts }) },
-      "R2 upload শেষ ধাপ");
-    onProgress(100);
-    return { download_url: done.download_url };
-  } catch (e) {
-    // ব্যর্থ হলে অর্ধেক upload পরিষ্কার করো (best effort)
-    proxyPost(token, `/multipart/abort?key=${encodeURIComponent(key)}&upload_id=${encodeURIComponent(uploadId)}`, {}, "abort").catch(() => {});
-    throw e;
+    pct = Math.min(99, pct + 1);
+    onProgress(pct);
+    status.textContent = "GitHub সার্ভারে APK জোড়া লাগিয়ে Release বানানো হচ্ছে…";
+    if (n === 149) throw new Error("Workflow-এ অনেক সময় লাগছে, GitHub → Actions ট্যাবে দেখো");
   }
-}
 
-// Fallback (R2 চালু না হলে): 5 MB chunk KV-তে, শেষে Worker backpressure
-// সহ stream করে GitHub Release asset। chunk/finalize ব্যর্থ হলে retry।
-async function uploadAssetWithProgress(token, release, file, onProgress, status) {
-  const CHUNK = 5 * 1048576;
-  const chunks = Math.ceil(file.size / CHUNK);
-  const uploadId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
-  for (let i = 0; i < chunks; i++) {
-    const part = file.slice(i * CHUNK, Math.min(file.size, (i + 1) * CHUNK));
-    let done = false;
-    for (let attempt = 1; attempt <= 3 && !done; attempt++) {
-      try {
-        await proxyPost(token, `/chunk?upload_id=${uploadId}&index=${i}`,
-          { headers: { "Content-Type": "application/octet-stream" }, body: part },
-          `APK upload chunk ${i + 1}/${chunks}`);
-        done = true;
-      } catch (e) {
-        if (attempt === 3 || e.status === 401 || e.status === 403) throw e;
-        status.textContent = `Chunk ${i + 1}/${chunks} আবার চেষ্টা হচ্ছে (${attempt}/3)…`;
-      }
-    }
-    onProgress(Math.round(((i + 1) / chunks) * 90));
-  }
-  status.textContent = "শেষ ধাপ: GitHub Release-এ APK তোলা হচ্ছে, একটু অপেক্ষা করো…";
-  let lastErr = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const data = await proxyPost(token,
-        `/finalize?upload_id=${uploadId}&release_id=${release.id}&name=${encodeURIComponent(file.name)}&chunks=${chunks}&size=${file.size}`,
-        {}, "APK upload শেষ ধাপ");
-      onProgress(100);
-      return data;
-    } catch (e) {
-      lastErr = e;
-      if (e.status === 401 || e.status === 403) throw e;
-      if (attempt === 1) status.textContent = "শেষ ধাপ আবার চেষ্টা হচ্ছে…";
-    }
-  }
-  throw lastErr;
+  const rel = await ghApi(token, `${repo}/releases/tags/v${version}`, {}, "Release খোঁজা");
+  const asset = (rel.assets || []).find((a) => a.name === safeName);
+  if (!asset) throw new Error("Release-এ APK পাওয়া যায়নি");
+  return asset.browser_download_url;
 }
 
 async function uploadApk() {
@@ -431,22 +382,8 @@ async function uploadApk() {
   };
   setProgress(0);
   try {
-    status.textContent = `Upload হচ্ছে: ${file.name} (${fmtMB(file.size)})…`;
-    let downloadUrl = "";
-    const r2 = await uploadToR2(token, version, file, setProgress, status);
-    if (r2.r2Off) {
-      status.textContent = "R2 এখনো চালু নেই, GitHub পথে upload হচ্ছে…";
-      const release = await getOrCreateRelease(token, version);
-      const existing = (release.assets || []).find((a) => a.name === file.name);
-      if (existing) {
-        status.textContent = "একই নামের APK এই release-এ আগেই আছে, পুরনোটা মুছে আবার upload হচ্ছে…";
-        await ghApi(token, `/repos/${GH_OWNER}/${GH_REPO}/releases/assets/${existing.id}`, { method: "DELETE" }, "পুরনো APK মোছা");
-      }
-      const asset = await uploadAssetWithProgress(token, release, file, setProgress, status);
-      downloadUrl = asset.browser_download_url || "";
-    } else {
-      downloadUrl = r2.download_url || "";
-    }
+    status.textContent = `Upload শুরু: ${file.name} (${fmtMB(file.size)})…`;
+    const downloadUrl = await uploadViaActions(token, version, file, setProgress, status);
     setProgress(100);
     if (!downloadUrl) throw new Error("Upload হয়েছে কিন্তু download link পাওয়া যায়নি");
     $("cfg-url").value = downloadUrl;
