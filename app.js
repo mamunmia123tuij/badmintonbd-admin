@@ -206,7 +206,7 @@ async function saveConfig() {
 
 // ---------- APK direct upload -> GitHub Actions (Worker/R2 ছাড়া) ----------
 // Token শুধু admin-এর নিজের browser localStorage-এ থাকে, code/repo-তে কখনো নয়।
-const GH_OWNER = "bangla-badmintonbd";
+const GH_OWNER = "mamunmia123tuij";
 const GH_REPO = "badmintonbd-download";
 const GH_TOKEN_KEY = "bbd_github_token";
 
