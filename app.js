@@ -288,11 +288,14 @@ async function uploadViaActions(token, version, file, onProgress, status) {
   status.textContent = "Repo-র তথ্য নেওয়া হচ্ছে…";
   const info = await ghApi(token, repo, {}, "Repo তথ্য");
   const base = info.default_branch;
+  if (info.permissions && info.permissions.push === false) {
+    throw new Error("এই Token-এ repo-তে লেখার অনুমতি নেই — Contents: Read and write দিয়ে নতুন Token বানাও");
+  }
   const ref = await ghApi(token, `${repo}/git/ref/heads/${base}`, {}, "Base branch");
   const baseSha = ref.object.sha;
   const baseCommit = await ghApi(token, `${repo}/git/commits/${baseSha}`, {}, "Base commit");
 
-  const PART = 20 * 1048576;
+  const PART = 4 * 1048576; // ছোট টুকরো: GitHub বড় request-এ ভুল 401 দিতে পারে
   const count = Math.ceil(file.size / PART);
   const tree = [];
   for (let i = 0; i < count; i++) {
